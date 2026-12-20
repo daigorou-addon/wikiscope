@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""scripts/update.py の動作確認用テスト（ネットワークは使わず、APIの応答を模擬する）。
+
+使い方: python tests/test_update.py [出力先フォルダ]
+出力先を省くと一時フォルダで実行し、結果を検証して終了する。
+"""
+import json
+import os
+import random
+import sys
+import tempfile
+import urllib.parse
+from datetime import date, timedelta
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
+import update  # noqa: E402
+
+TODAY = date(2026, 12, 19)
+
+# (記事名, 基準の閲覧数, カテゴリ)
+ARTICLES = [
+    ("大谷翔平", 98000, ["日本の野球選手", "存命人物", "1994年生", "ロサンゼルス・ドジャースの選手"]),
+    ("藤井聡太", 61000, ["日本の将棋棋士", "存命人物", "2002年生"]),
+    ("高市早苗", 54000, ["日本の内閣総理大臣", "日本の政治家", "存命人物", "1961年生"]),
+    ("宇多田ヒカル", 47000, ["日本の女性歌手", "存命人物", "1983年生"]),
+    ("ポケットモンスター", 44000, ["ポケットモンスター", "ゲームフリークのゲームソフト", "日本のアニメ作品"]),
+    ("大相撲十二月場所", 43000, ["大相撲", "相撲の場所"]),
+    ("新海誠", 41000, ["日本のアニメ監督", "存命人物", "1973年生"]),
+    ("M-1グランプリ", 40500, ["漫才の賞", "日本のお笑い番組"]),
+    ("2026年の日本", 39000, ["2026年の日本", "日本の年別一覧"]),
+    ("三笠宮崇仁親王", 38000, ["日本の皇族", "存命人物"]),
+    ("FIFAワールドカップ", 36500, ["FIFAワールドカップ", "サッカーの国際大会"]),
+    ("ドラえもん", 35500, ["ドラえもん", "日本の漫画作品", "日本のアニメ作品"]),
+    ("三浦春馬", 34500, ["日本の男優", "2020年没", "1990年生"]),
+    ("衆議院", 33000, ["日本の国会", "日本の政治"]),
+    ("ウルトラマン", 32000, ["ウルトラシリーズ", "特撮テレビ番組"]),
+    ("羽生結弦", 31000, ["日本のフィギュアスケート選手", "存命人物", "1994年生"]),
+    ("ワンピース (漫画)", 30500, ["ONE PIECE", "日本の漫画作品"]),
+    ("福山雅治", 29800, ["日本の男性歌手", "日本の俳優", "存命人物", "1969年生"]),
+    ("YOASOBI", 29000, ["日本の音楽グループ", "2019年に結成した音楽グループ"]),
+    ("東京都", 28500, ["日本の都道府県", "東京都"]),
+    ("サンリオ", 27500, ["日本の企業", "キャラクター"]),
+    ("北海道日本ハムファイターズ", 27000, ["日本野球機構の球団", "北海道のスポーツ"]),
+    ("カラオケ", 26500, ["日本の文化", "音楽"]),
+    ("宮崎駿", 26000, ["日本のアニメ監督", "存命人物", "1941年生"]),
+    ("相撲", 25500, ["相撲", "日本の格闘技"]),
+    ("阪神タイガース", 25000, ["日本野球機構の球団", "兵庫県のスポーツ"]),
+    ("山田孝之", 24500, ["日本の男優", "存命人物", "1983年生"]),
+    ("明石家さんま", 24000, ["日本のお笑いタレント", "存命人物", "1955年生"]),
+    ("機動戦士ガンダム", 23500, ["ガンダムシリーズ", "日本のアニメ作品"]),
+    ("日本の首相一覧", 23000, ["日本の内閣総理大臣", "日本の政治"]),
+    ("関ヶ原の戦い", 22500, ["戦国時代の戦い", "1600年"]),
+    ("松本人志", 22000, ["日本のお笑いタレント", "存命人物", "1963年生"]),
+    ("スーパーマリオブラザーズ", 21500, ["スーパーマリオシリーズ", "任天堂のゲームソフト"]),
+    ("森保一", 21000, ["日本のサッカー選手", "日本のサッカー指導者", "存命人物", "1968年生"]),
+    ("中国", 20500, ["中国", "東アジア"]),
+    ("あいみょん", 20000, ["日本の女性シンガーソングライター", "存命人物", "1995年生"]),
+    ("ペルソナ5", 19500, ["ペルソナシリーズ", "コンピュータゲーム"]),
+    ("チェンソーマン", 19000, ["日本の漫画作品", "日本のアニメ作品"]),
+    ("紅白歌合戦", 18500, ["NHKの音楽番組", "年末年始の番組"]),
+    ("島田紳助", 18000, ["日本のお笑いタレント", "存命人物", "1956年生"]),
+    ("東京ドーム", 17500, ["日本のドーム球場", "東京都の建築物"]),
+    ("ウィキペディア", 17000, ["ウィキペディア", "インターネット"]),
+    ("成人向けサンプル記事", 16500, ["アダルトビデオ", "日本のAV女優"]),
+]
+# 当日だけ急に伸びる記事（急上昇のテスト用）と、前日は圏外だった記事（「新」のテスト用）
+SPIKE = {"三笠宮崇仁親王": 6.0, "三浦春馬": 3.2, "関ヶ原の戦い": 2.1}
+BRAND_NEW = ("ミャクミャク", 52000, ["大阪・関西万博", "日本のキャラクター"])
+REDIRECT = {"高市 早苗": "高市早苗"}  # 別名からのアクセス（リダイレクト）のテスト
+
+
+def synth_day(d):
+    rnd = random.Random(d.toordinal())
+    rows = [("メインページ", 900000), ("特別:検索", 300000), ("Wikipedia:メインページ", 1000)]
+    for i, (title, base, _) in enumerate(ARTICLES):
+        wobble = 1 + 0.18 * rnd.uniform(-1, 1)
+        views = base * wobble
+        if d == TODAY - timedelta(days=1) and title in SPIKE:
+            views *= SPIKE[title]
+        rows.append((title.replace(" ", "_"), int(views)))
+    # 前日だけ圏外だった記事は、最新の日にだけ入れる
+    if d == TODAY - timedelta(days=1):
+        rows.append((BRAND_NEW[0], BRAND_NEW[1]))
+    # 下位は機械的な記事名で埋める（上位1000件の形にする）
+    for n in range(1, 1000 - len(rows) + 60):
+        rows.append(("テスト記事%d" % n, int(max(1200, 14000 - n * 14 + rnd.randint(-300, 300)))))
+    return rows
+
+
+CATS = {t: c for t, _, c in ARTICLES}
+CATS[BRAND_NEW[0]] = BRAND_NEW[2]
+
+
+def fake_fetch_json(url, retries=3):
+    if "/pageviews/top/" in url:
+        y, m, dd = [int(x) for x in url.rstrip("/").split("/")[-3:]]
+        d = date(y, m, dd)
+        if d >= TODAY:
+            raise update.NotFound(url)
+        rows = sorted(synth_day(d), key=lambda r: -r[1])[:1000]
+        return {"items": [{"articles": [{"article": a, "views": v, "rank": i + 1}
+                                        for i, (a, v) in enumerate(rows)]}]}
+    if "api.php" in url:
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        titles = q["titles"][0].split("|")
+        pages, redirects = [], []
+        for t in titles:
+            target = REDIRECT.get(t, t)
+            if target != t:
+                redirects.append({"from": t, "to": target})
+            if target in CATS:
+                pages.append({"title": target,
+                              "categories": [{"ns": 14, "title": "Category:" + c} for c in CATS[target]]})
+            else:
+                pages.append({"title": target})
+        return {"query": {"pages": pages, "redirects": redirects}}
+    raise AssertionError(url)
+
+
+def check(result):
+    day = [i["t"] for i in result["day"]]
+    assert "メインページ" not in day and "特別:検索" not in day, "記事以外が混ざっている"
+    assert "成人向けサンプル記事" not in day, "成人向けが除外されていない"
+    assert all("成人向け" not in i["t"] for k in ("day", "week", "month", "rising") for i in result[k])
+    assert day[0] == "三笠宮崇仁親王", day[:3]  # 当日に6倍になる設定
+    tags = {i["t"]: i["g"] for i in result["day"]}
+    assert tags["大谷翔平"] == ["p", "s"], tags["大谷翔平"]
+    assert "e" in tags["宇多田ヒカル"] and "a" in tags["ポケットモンスター"]
+    assert "c" in tags["高市早苗"] and tags["東京都"] == []
+    rising = result["rising"]
+    assert rising[0]["t"] in ("三笠宮崇仁親王", BRAND_NEW[0]), rising[:2]
+    new = [i for i in rising if i["p"] is None]
+    assert new and new[0]["t"] == BRAND_NEW[0], "新規（前日圏外）が判定できていない"
+    assert result["meta"]["monthDays"] == 30 and result["meta"]["weekDays"] == 7
+    # 1つ前の期間との順位比較
+    assert result["meta"]["hasPrev"] == {"day": True, "week": True, "month": True}
+    byt = {i["t"]: i for i in result["day"]}
+    assert byt[BRAND_NEW[0]]["o"] is None, "前日圏外の記事はNEW(o=None)になるはず"
+    assert isinstance(byt["大谷翔平"]["o"], int)
+    assert all("o" in i for k in ("day", "week", "month") for i in result[k]), "o が付いていない"
+    assert all("o" not in i for i in result["rising"])
+    # 前日の順位は、前日の一覧（記事以外・成人向けを除いたもの）での位置になっている
+    assert 1 <= byt["三浦春馬"]["o"] <= 60
+    assert result["meta"]["latest"] == (TODAY - timedelta(days=1)).isoformat()
+
+
+def main():
+    update.fetch_json = fake_fetch_json
+    update.REQUEST_INTERVAL = 0
+    root = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp()
+    os.makedirs(os.path.join(root, "data", "daily"), exist_ok=True)
+    result = update.run(root, today=TODAY)
+    check(result)
+    # 2回目は日別データと判定結果を使い回すだけで、同じ結果になる
+    again = update.run(root, today=TODAY)
+    check(again)
+    print("OK  day=%d week=%d month=%d rising=%d  -> %s" % (
+        len(result["day"]), len(result["week"]), len(result["month"]), len(result["rising"]), root))
+
+
+if __name__ == "__main__":
+    main()

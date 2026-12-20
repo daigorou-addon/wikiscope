@@ -1,0 +1,358 @@
+#!/usr/bin/env python3
+"""WikiScope データ更新スクリプト（Python 3.9+、標準ライブラリのみ）
+
+日本語版Wikipediaの閲覧数ランキング（Wikimedia Pageviews API）を取得し、
+data/latest.json を作る。GitHub Actions から毎日1回実行する。
+
+- 日別の上位1000記事を data/daily/ に保存し、増えた日だけ取得する
+- 昨日 / 週間(7日) / 月間(30日) / 急上昇(前日比) を集計する
+- 昨日・週間・月間には、1つ前の期間（前日／その前の7日間／その前の30日間）と比べた順位の変化を付ける
+- ジャンルは記事のカテゴリから自動判定し、結果を data/genre_cache.json に保存する
+- 成人向けと判定された記事はランキングから除外する
+"""
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections import defaultdict
+from datetime import date, datetime, timedelta, timezone
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+PROJECT = "ja.wikipedia"
+# Wikimediaは連絡先つきのUser-Agentを必須としている
+USER_AGENT = ("WikiScope/1.0 (https://daigorou-addon.github.io/wikiscope/; "
+              "https://github.com/daigorou-addon/wikiscope)")
+TOP_URL = ("https://wikimedia.org/api/rest_v1/metrics/pageviews/top/"
+           "{project}/all-access/{y:04d}/{m:02d}/{d:02d}")
+API_URL = "https://ja.wikipedia.org/w/api.php"
+
+WEEK_DAYS = 7
+MONTH_DAYS = 30
+KEEP_DAYS = 70          # 日別データを残す日数（月間の順位変動に、その前の30日間まで使う）
+LIST_SIZE = 300         # 各ランキングに入れる件数（画面ではジャンル絞り込み後に上位100件を出す）
+POOL_EXTRA = 80         # 成人向け除外で減る分の余裕
+RISING_RANK_FLOOR = 500 # 急上昇の対象にする最低の順位（昨日の閲覧数の500位以上）
+REQUEST_INTERVAL = 0.25 # 秒。Wikimediaの上限よりずっと少ない
+MAX_UNCLASSIFIED = 0.10 # 判定に失敗した記事がこれを超えたら更新を中止する
+
+# ランキングに載せない名前空間（記事ではないページ）
+NON_ARTICLE = re.compile(
+    r"^(特別|Special|Wikipedia|プロジェクト|Help|ヘルプ|Category|カテゴリ|File|ファイル|"
+    r"Template|テンプレート|Talk|ノート|User|利用者|Portal|ポータル|MediaWiki|Module|"
+    r"Draft|Media|メディア)(_talk|_ノート)?:|^(メインページ|Main_Page|-)$")
+
+# ジャンル判定（記事のカテゴリ名に対する正規表現）。複数に当てはまってよい。
+TAG_RULES = {
+    "p": re.compile(r"存命人物|^\d{1,4}年(生|没)$|^\d{1,4}年\d{1,2}月\d{1,2}日(生|没)$|の人物$"),
+    "s": re.compile(
+        r"選手|力士|騎手|競技|スポーツ|野球|サッカー|ラグビー|バスケットボール|テニス|ゴルフ|"
+        r"相撲|プロレス|ボクシング|格闘技|マラソン|陸上|水泳|体操|フィギュアスケート|スキー|"
+        r"オリンピック|パラリンピック|Jリーグ|日本野球機構|メジャーリーグ|フォーミュラ1|競馬|"
+        r"競輪|競艇|オートレース|バレーボール|卓球|バドミントン|柔道|空手|剣道|ワールドカップ"),
+    "e": re.compile(
+        r"俳優|男優|女優|声優|歌手|タレント|アイドル|お笑い|漫才|芸人|モデル|アナウンサー|YouTuber|"
+        r"ミュージシャン|音楽家|作曲家|バンド|音楽グループ|ユニット|楽曲|シングル|アルバム|"
+        r"映画|テレビ|ドラマ|番組|芸能|ダンサー|落語|ミュージカル|ボーカリスト|ラジオ"),
+    "a": re.compile(
+        r"アニメ|漫画|マンガ|ゲーム|ライトノベル|VTuber|ブイチューバー|キャラクター|特撮|"
+        r"スーパー戦隊|仮面ライダー|ポケットモンスター|任天堂|ウルトラシリーズ|コンピュータゲーム"),
+    "c": re.compile(
+        r"政治家|内閣|国会|選挙|政党|首相|総理大臣|事件|災害|地震|戦争|紛争|犯罪|殺人|事故|"
+        r"汚職|大臣|市長|知事|裁判|テロ|国際連合|官僚|日本の政治|アメリカ合衆国の政治"),
+}
+# 成人向けと判定するカテゴリ（ランキングから完全に除外する）
+ADULT_RULE = re.compile(
+    r"アダルト|ポルノ|AV女優|AV男優|成人向け|性風俗|ヌード|18禁|R-18|ソープランド|"
+    r"風俗店|売春|エロゲ|アダルトゲーム|性的描写")
+
+
+class NotFound(Exception):
+    pass
+
+
+def fetch_json(url, retries=3):
+    """URLからJSONを取得する。404はNotFound、一時的な失敗は少し待って再試行する。"""
+    last = None
+    for attempt in range(retries):
+        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT,
+                                                   "Accept": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=40) as res:
+                return json.loads(res.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                raise NotFound(url)
+            last = e
+        except Exception as e:  # 通信エラーなど
+            last = e
+        time.sleep(2 * (attempt + 1))
+    raise RuntimeError("取得に失敗しました: %s (%s)" % (url, last))
+
+
+def is_article(title):
+    return not NON_ARTICLE.match(title)
+
+
+def daily_path(root, d):
+    return os.path.join(root, "data", "daily", d.isoformat() + ".json")
+
+
+def load_daily(root, d):
+    p = daily_path(root, d)
+    if os.path.exists(p):
+        with open(p, encoding="utf-8") as f:
+            return json.load(f)
+    return None
+
+
+def fetch_daily(root, d):
+    """1日分の上位1000記事を取得して保存する。まだ公開されていなければNotFound。"""
+    url = TOP_URL.format(project=PROJECT, y=d.year, m=d.month, d=d.day)
+    data = fetch_json(url)
+    arts = data["items"][0]["articles"]
+    rows = [[a["article"], int(a["views"])] for a in arts if is_article(a["article"])]
+    rows.sort(key=lambda r: -r[1])
+    os.makedirs(os.path.join(root, "data", "daily"), exist_ok=True)
+    with open(daily_path(root, d), "w", encoding="utf-8") as f:
+        json.dump(rows, f, ensure_ascii=False, separators=(",", ":"))
+    return rows
+
+
+def classify(categories):
+    """カテゴリ名の一覧 → (タグの一覧, 成人向けか)"""
+    if any(ADULT_RULE.search(c) for c in categories):
+        return [], True
+    tags = [k for k, rule in TAG_RULES.items() if any(rule.search(c) for c in categories)]
+    return tags, False
+
+
+def fetch_categories(titles):
+    """記事名の一覧 → {記事名: カテゴリ名の一覧}。取得できなかった記事はキーに入れない。"""
+    result = {}
+    for i in range(0, len(titles), 50):
+        chunk = [t.replace("_", " ") for t in titles[i:i + 50]]
+        params = {"action": "query", "format": "json", "formatversion": "2",
+                  "prop": "categories", "cllimit": "max", "clshow": "!hidden",
+                  "redirects": "1", "titles": "|".join(chunk)}
+        pages_cats = defaultdict(list)
+        seen_pages = set()
+        norm, redir = {}, {}
+        cont = {}
+        try:
+            while True:
+                data = fetch_json(API_URL + "?" + urllib.parse.urlencode({**params, **cont}))
+                q = data.get("query", {})
+                for n in q.get("normalized", []):
+                    norm[n["from"]] = n["to"]
+                for r in q.get("redirects", []):
+                    redir[r["from"]] = r["to"]
+                for p in q.get("pages", []):
+                    seen_pages.add(p["title"])
+                    for c in p.get("categories", []):
+                        name = c["title"].split(":", 1)[-1]
+                        pages_cats[p["title"]].append(name)
+                if "continue" in data:
+                    cont = data["continue"]
+                    time.sleep(REQUEST_INTERVAL)
+                else:
+                    break
+        except Exception as e:
+            print("カテゴリ取得に失敗: %s" % e, file=sys.stderr)
+            continue
+        for orig in chunk:
+            t = norm.get(orig, orig)
+            t = redir.get(t, t)
+            if t in seen_pages:
+                result[orig.replace(" ", "_")] = pages_cats.get(t, [])
+                result[orig] = pages_cats.get(t, [])
+        time.sleep(REQUEST_INTERVAL)
+    return result
+
+
+def load_cache(root):
+    p = os.path.join(root, "data", "genre_cache.json")
+    if os.path.exists(p):
+        with open(p, encoding="utf-8") as f:
+            return json.load(f)
+    return {}
+
+
+def save_cache(root, cache, keep_titles):
+    # 今も日別データにある記事だけ残す（無限に増えないように）
+    pruned = {t: v for t, v in cache.items() if t in keep_titles}
+    with open(os.path.join(root, "data", "genre_cache.json"), "w", encoding="utf-8") as f:
+        json.dump(pruned, f, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+
+
+def sum_days(daily, days):
+    totals = defaultdict(int)
+    for d in days:
+        for title, views in daily[d]:
+            totals[title] += views
+    return sorted(totals.items(), key=lambda kv: -kv[1])
+
+
+def build_rising(daily, latest):
+    """昨日の閲覧数を前日と比べた倍率の大きい順。前日の上位1000位圏外は「新」とし、
+    前日の最小値を基準にした下限の目安で並べる。"""
+    prev_day = latest - timedelta(days=1)
+    if prev_day not in daily or latest not in daily:
+        return []
+    y, p = daily[latest], daily[prev_day]
+    if not y or not p:
+        return []
+    floor = y[min(RISING_RANK_FLOOR, len(y)) - 1][1]
+    prev_map = {t: v for t, v in p}
+    prev_min = p[-1][1]
+    items = []
+    for t, v in y:
+        if v < floor:
+            break
+        pv = prev_map.get(t)
+        base = pv if pv else prev_min
+        items.append({"t": t, "v": v, "p": pv, "r": round(v / base, 2)})
+    items.sort(key=lambda it: (-it["r"], -it["v"]))
+    return items
+
+
+def window(latest, n, back):
+    """latest の back 期間前を終点とする n 日間（back=0 が今回、1 が1つ前の期間）"""
+    end = latest - timedelta(days=n * back)
+    return [end - timedelta(days=i) for i in range(n)]
+
+
+def run(root=ROOT, today=None):
+    today = today or datetime.now(timezone.utc).date()
+
+    # 1. 取得できる最新の日を探す（UTCの昨日。公開が遅れていたら前の日）
+    latest = None
+    for back in (1, 2, 3):
+        d = today - timedelta(days=back)
+        if load_daily(root, d) is not None:
+            latest = d
+            break
+        try:
+            fetch_daily(root, d)
+            time.sleep(REQUEST_INTERVAL)
+            latest = d
+            break
+        except NotFound:
+            continue
+    if latest is None:
+        raise RuntimeError("最新の日別データを取得できませんでした")
+
+    # 2. 月間の2期間ぶん（順位の変化のため、その前の30日間まで）を取得。無い日は飛ばす
+    for back in range(MONTH_DAYS * 2 + 1):
+        d = latest - timedelta(days=back)
+        if load_daily(root, d) is None:
+            try:
+                fetch_daily(root, d)
+                time.sleep(REQUEST_INTERVAL)
+            except NotFound:
+                print("データ未公開: %s" % d, file=sys.stderr)
+    span = [latest - timedelta(days=i) for i in range(MONTH_DAYS * 2 + 1)]
+    daily = {d: load_daily(root, d) for d in span}
+    daily = {d: rows for d, rows in daily.items() if rows is not None}
+
+    def avail(days):
+        return [d for d in days if d in daily]
+
+    week_days = avail(window(latest, WEEK_DAYS, 0))
+    month_days = avail(window(latest, MONTH_DAYS, 0))
+
+    # 3. 集計（今回と、1つ前の期間）
+    pool = LIST_SIZE + POOL_EXTRA
+    periods = {"day": (1, 1), "week": (WEEK_DAYS, 7), "month": (MONTH_DAYS, 30)}
+    cur, prev, has_prev = {}, {}, {}
+    for kind, (n, _) in periods.items():
+        cur[kind] = avail(window(latest, n, 0))
+        pd = avail(window(latest, n, 1))
+        has_prev[kind] = len(pd) >= max(1, int(n * 0.8))   # 比べる側が十分そろっているときだけ
+        prev[kind] = pd if has_prev[kind] else []
+    lists = {k: [{"t": t, "v": v} for t, v in sum_days(daily, cur[k])[:pool]] for k in periods}
+    lists["rising"] = build_rising(daily, latest)[:pool]
+    prev_lists = {k: [{"t": t, "v": v} for t, v in sum_days(daily, prev[k])[:pool]] if prev[k] else []
+                  for k in periods}
+
+    # 4. ジャンル判定（新しく出てきた記事だけ取得して、結果は使い回す）
+    cache = load_cache(root)
+    wanted = sorted({it["t"] for lst in list(lists.values()) + list(prev_lists.values()) for it in lst})
+    todo = [t for t in wanted if t not in cache]
+    if todo:
+        fetched = fetch_categories(todo)
+        for t in todo:
+            cats = fetched.get(t)
+            if cats is None:
+                continue
+            tags, adult = classify(cats)
+            cache[t] = ["x"] if adult else tags
+    failed = [t for t in wanted if t not in cache]
+    if wanted and len(failed) / len(wanted) > MAX_UNCLASSIFIED:
+        raise RuntimeError("ジャンルを判定できない記事が多すぎます(%d/%d)。更新を中止します"
+                           % (len(failed), len(wanted)))
+
+    def finalize(lst):
+        out = []
+        for it in lst:
+            tags = cache.get(it["t"])
+            if tags is None:      # 判定に失敗した記事は、成人向けでないと確認できるまで出さない
+                continue
+            if tags == ["x"]:     # 成人向け
+                continue
+            it = dict(it)
+            it["g"] = tags
+            out.append(it)
+        return out[:LIST_SIZE]
+
+    result = {k: finalize(v) for k, v in lists.items()}
+    for kind in periods:
+        if not has_prev[kind]:
+            continue
+        before = {it["t"]: i + 1 for i, it in enumerate(finalize(prev_lists[kind]))}
+        for it in result[kind]:
+            it["o"] = before.get(it["t"])   # None = 1つ前の期間の上位300位圏外（NEW）
+    result["meta"] = {
+        "updated": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "latest": latest.isoformat(),
+        "week": [min(week_days).isoformat(), max(week_days).isoformat()],
+        "month": [min(month_days).isoformat(), max(month_days).isoformat()],
+        "weekDays": len(week_days),
+        "monthDays": len(month_days),
+        "hasPrev": has_prev,
+        "project": PROJECT,
+        "sample": False,
+    }
+    os.makedirs(os.path.join(root, "data"), exist_ok=True)
+    with open(os.path.join(root, "data", "latest.json"), "w", encoding="utf-8") as f:
+        json.dump(result, f, ensure_ascii=False, separators=(",", ":"))
+
+    # 5. 古い日別データを消し、判定結果の保存を整理する
+    keep_from = latest - timedelta(days=KEEP_DAYS)
+    all_titles = set()
+    ddir = os.path.join(root, "data", "daily")
+    for name in os.listdir(ddir):
+        m = re.match(r"(\d{4})-(\d{2})-(\d{2})\.json$", name)
+        if not m:
+            continue
+        d = date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        if d < keep_from:
+            os.remove(os.path.join(ddir, name))
+        else:
+            for t, _ in (load_daily(root, d) or []):
+                all_titles.add(t)
+    save_cache(root, cache, all_titles | set(wanted))
+    print("更新しました: %s（%d件のジャンル判定を新規に取得）" % (latest, len(todo)))
+    return result
+
+
+if __name__ == "__main__":
+    try:
+        run()
+    except Exception as e:
+        print("エラー: %s" % e, file=sys.stderr)
+        sys.exit(1)
