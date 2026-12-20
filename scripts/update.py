@@ -7,8 +7,10 @@ data/latest.json を作る。GitHub Actions から毎日1回実行する。
 - 日別の上位1000記事を data/daily/ に保存し、増えた日だけ取得する
 - 昨日 / 週間(7日) / 月間(30日) / 急上昇(前日比) を集計する
 - 昨日・週間・月間には、1つ前の期間（前日／その前の7日間／その前の30日間）と比べた順位の変化を付ける
-- ジャンルは記事のカテゴリから自動判定し、結果を data/genre_cache.json に保存する
+- ジャンルは記事のカテゴリ名から scripts/genre.py のルールで判定する。保存するのはカテゴリ名
+  （data/category_cache.json）だけで、判定結果は毎回つくり直す（ルールを直せばすぐ全記事に反映される）
 - 成人向けと判定された記事はランキングから除外する
+- 判定の理由は data/genre_debug.json に出す。1件ずつ調べるには `python scripts/update.py --explain 記事名`
 """
 import json
 import os
@@ -20,6 +22,8 @@ import urllib.parse
 import urllib.request
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
+
+import genre
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -38,37 +42,15 @@ LIST_SIZE = 300         # 各ランキングに入れる件数（画面ではジ
 POOL_EXTRA = 80         # 成人向け除外で減る分の余裕
 RISING_RANK_FLOOR = 500 # 急上昇の対象にする最低の順位（昨日の閲覧数の500位以上）
 REQUEST_INTERVAL = 0.25 # 秒。Wikimediaの上限よりずっと少ない
-MAX_UNCLASSIFIED = 0.10 # 判定に失敗した記事がこれを超えたら更新を中止する
+MAX_UNCLASSIFIED = 0.10 # カテゴリを取得できなかった記事がこれを超えたら更新を中止する
+CATEGORY_TTL_DAYS = 30  # この日数より古いカテゴリ情報は取り直す（カテゴリは後から変わるため）
+EPOCH = date(2020, 1, 1)
 
 # ランキングに載せない名前空間（記事ではないページ）
 NON_ARTICLE = re.compile(
     r"^(特別|Special|Wikipedia|プロジェクト|Help|ヘルプ|Category|カテゴリ|File|ファイル|"
     r"Template|テンプレート|Talk|ノート|User|利用者|Portal|ポータル|MediaWiki|Module|"
     r"Draft|Media|メディア)(_talk|_ノート)?:|^(メインページ|Main_Page|-)$")
-
-# ジャンル判定（記事のカテゴリ名に対する正規表現）。複数に当てはまってよい。
-TAG_RULES = {
-    "p": re.compile(r"存命人物|^\d{1,4}年(生|没)$|^\d{1,4}年\d{1,2}月\d{1,2}日(生|没)$|の人物$"),
-    "s": re.compile(
-        r"選手|力士|騎手|競技|スポーツ|野球|サッカー|ラグビー|バスケットボール|テニス|ゴルフ|"
-        r"相撲|プロレス|ボクシング|格闘技|マラソン|陸上|水泳|体操|フィギュアスケート|スキー|"
-        r"オリンピック|パラリンピック|Jリーグ|日本野球機構|メジャーリーグ|フォーミュラ1|競馬|"
-        r"競輪|競艇|オートレース|バレーボール|卓球|バドミントン|柔道|空手|剣道|ワールドカップ"),
-    "e": re.compile(
-        r"俳優|男優|女優|声優|歌手|タレント|アイドル|お笑い|漫才|芸人|モデル|アナウンサー|YouTuber|"
-        r"ミュージシャン|音楽家|作曲家|バンド|音楽グループ|ユニット|楽曲|シングル|アルバム|"
-        r"映画|テレビ|ドラマ|番組|芸能|ダンサー|落語|ミュージカル|ボーカリスト|ラジオ"),
-    "a": re.compile(
-        r"アニメ|漫画|マンガ|ゲーム|ライトノベル|VTuber|ブイチューバー|キャラクター|特撮|"
-        r"スーパー戦隊|仮面ライダー|ポケットモンスター|任天堂|ウルトラシリーズ|コンピュータゲーム"),
-    "c": re.compile(
-        r"政治家|内閣|国会|選挙|政党|首相|総理大臣|事件|災害|地震|戦争|紛争|犯罪|殺人|事故|"
-        r"汚職|大臣|市長|知事|裁判|テロ|国際連合|官僚|日本の政治|アメリカ合衆国の政治"),
-}
-# 成人向けと判定するカテゴリ（ランキングから完全に除外する）
-ADULT_RULE = re.compile(
-    r"アダルト|ポルノ|AV女優|AV男優|成人向け|性風俗|ヌード|18禁|R-18|ソープランド|"
-    r"風俗店|売春|エロゲ|アダルトゲーム|性的描写")
 
 
 class NotFound(Exception):
@@ -123,14 +105,6 @@ def fetch_daily(root, d):
     return rows
 
 
-def classify(categories):
-    """カテゴリ名の一覧 → (タグの一覧, 成人向けか)"""
-    if any(ADULT_RULE.search(c) for c in categories):
-        return [], True
-    tags = [k for k, rule in TAG_RULES.items() if any(rule.search(c) for c in categories)]
-    return tags, False
-
-
 def fetch_categories(titles):
     """記事名の一覧 → {記事名: カテゴリ名の一覧}。取得できなかった記事はキーに入れない。"""
     result = {}
@@ -174,19 +148,33 @@ def fetch_categories(titles):
     return result
 
 
-def load_cache(root):
-    p = os.path.join(root, "data", "genre_cache.json")
-    if os.path.exists(p):
-        with open(p, encoding="utf-8") as f:
-            return json.load(f)
-    return {}
+def load_category_cache(root):
+    """data/category_cache.json → {記事名: (取得した日(EPOCHからの日数), [カテゴリ名...])}"""
+    p = os.path.join(root, "data", "category_cache.json")
+    if not os.path.exists(p):
+        return {}
+    with open(p, encoding="utf-8") as f:
+        raw = json.load(f)
+    names = raw.get("names", [])
+    return {t: (v[0], [names[i] for i in v[1]]) for t, v in raw.get("items", {}).items()}
 
 
-def save_cache(root, cache, keep_titles):
-    # 今も日別データにある記事だけ残す（無限に増えないように）
-    pruned = {t: v for t, v in cache.items() if t in keep_titles}
-    with open(os.path.join(root, "data", "genre_cache.json"), "w", encoding="utf-8") as f:
-        json.dump(pruned, f, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+def save_category_cache(root, entries, keep_titles):
+    """カテゴリ名は重複が多いので、名前の一覧と番号に分けて小さく保存する。
+    今も日別データにある記事だけ残す（無限に増えないように）。"""
+    index, names, items = {}, [], {}
+    for t, (day, cats) in sorted(entries.items()):
+        if t not in keep_titles:
+            continue
+        ids = []
+        for c in cats:
+            if c not in index:
+                index[c] = len(names)
+                names.append(c)
+            ids.append(index[c])
+        items[t] = [day, ids]
+    with open(os.path.join(root, "data", "category_cache.json"), "w", encoding="utf-8") as f:
+        json.dump({"v": 1, "names": names, "items": items}, f, ensure_ascii=False, separators=(",", ":"))
 
 
 def sum_days(daily, days):
@@ -279,33 +267,37 @@ def run(root=ROOT, today=None):
     prev_lists = {k: [{"t": t, "v": v} for t, v in sum_days(daily, prev[k])[:pool]] if prev[k] else []
                   for k in periods}
 
-    # 4. ジャンル判定（新しく出てきた記事だけ取得して、結果は使い回す）
-    cache = load_cache(root)
+    # 4. ジャンル判定。保存するのはカテゴリ名だけで、判定は毎回やり直す
+    today_n = (today - EPOCH).days
+    catc = load_category_cache(root)
     wanted = sorted({it["t"] for lst in list(lists.values()) + list(prev_lists.values()) for it in lst})
-    todo = [t for t in wanted if t not in cache]
+    todo = [t for t in wanted if t not in catc or today_n - catc[t][0] > CATEGORY_TTL_DAYS]
     if todo:
         fetched = fetch_categories(todo)
         for t in todo:
             cats = fetched.get(t)
-            if cats is None:
-                continue
-            tags, adult = classify(cats)
-            cache[t] = ["x"] if adult else tags
-    failed = [t for t in wanted if t not in cache]
+            if cats is not None:
+                catc[t] = (today_n, cats)
+    failed = [t for t in wanted if t not in catc]
     if wanted and len(failed) / len(wanted) > MAX_UNCLASSIFIED:
-        raise RuntimeError("ジャンルを判定できない記事が多すぎます(%d/%d)。更新を中止します"
+        raise RuntimeError("カテゴリを取得できない記事が多すぎます(%d/%d)。更新を中止します"
                            % (len(failed), len(wanted)))
+    verdict = {t: genre.classify(t, catc[t][1]) for t in wanted if t in catc}
+    for t in failed:                      # カテゴリが取れなかった記事も、記事名で成人向けなら除外を記録する
+        v = genre.classify(t, [])
+        if v["adult"]:
+            verdict[t] = v
 
     def finalize(lst):
         out = []
         for it in lst:
-            tags = cache.get(it["t"])
-            if tags is None:      # 判定に失敗した記事は、成人向けでないと確認できるまで出さない
+            v = verdict.get(it["t"])
+            if v is None:         # カテゴリを確認できない記事は、成人向けでないと確認できるまで出さない
                 continue
-            if tags == ["x"]:     # 成人向け
+            if v["adult"]:        # 成人向け
                 continue
             it = dict(it)
-            it["g"] = tags
+            it["g"] = list(v["tags"])
             out.append(it)
         return out[:LIST_SIZE]
 
@@ -331,7 +323,20 @@ def run(root=ROOT, today=None):
     with open(os.path.join(root, "data", "latest.json"), "w", encoding="utf-8") as f:
         json.dump(result, f, ensure_ascii=False, separators=(",", ":"))
 
-    # 5. 古い日別データを消し、判定結果の保存を整理する
+    # 判定の理由（どのカテゴリ名に当たったか）と、除外した記事の理由を残す。サイトでは使わない
+    shown = {it["t"] for k in periods for it in result[k]} | {it["t"] for it in result["rising"]}
+    debug = {
+        "genres": {t: {tag: cats[:3] for tag, cats in verdict[t]["reasons"].items()}
+                   for t in sorted(shown) if t in verdict and verdict[t]["reasons"]},
+        "excluded": {t: verdict[t]["adult_reasons"][:3] for t in sorted(verdict) if verdict[t]["adult"]},
+    }
+    with open(os.path.join(root, "data", "genre_debug.json"), "w", encoding="utf-8") as f:
+        json.dump(debug, f, ensure_ascii=False, indent=0, separators=(",", ":"))
+    old_cache = os.path.join(root, "data", "genre_cache.json")   # 以前の判定結果の保存。もう使わない
+    if os.path.exists(old_cache):
+        os.remove(old_cache)
+
+    # 5. 古い日別データを消し、カテゴリ情報の保存を整理する
     keep_from = latest - timedelta(days=KEEP_DAYS)
     all_titles = set()
     ddir = os.path.join(root, "data", "daily")
@@ -345,12 +350,25 @@ def run(root=ROOT, today=None):
         else:
             for t, _ in (load_daily(root, d) or []):
                 all_titles.add(t)
-    save_cache(root, cache, all_titles | set(wanted))
-    print("更新しました: %s（%d件のジャンル判定を新規に取得）" % (latest, len(todo)))
+    save_category_cache(root, catc, all_titles | set(wanted))
+    print("更新しました: %s（%d件のカテゴリを新たに取得）" % (latest, len(todo)))
     return result
 
 
+def explain_cli(title):
+    """1件の記事について、取得したカテゴリと判定の理由を表示する。"""
+    cats = fetch_categories([title.replace(" ", "_")])
+    key = title.replace(" ", "_")
+    if key not in cats and title not in cats:
+        print("カテゴリを取得できませんでした: %s" % title)
+        return 1
+    print(genre.explain(title, cats.get(key, cats.get(title))))
+    return 0
+
+
 if __name__ == "__main__":
+    if len(sys.argv) >= 3 and sys.argv[1] == "--explain":
+        sys.exit(explain_cli(" ".join(sys.argv[2:])))
     try:
         run()
     except Exception as e:
