@@ -38,8 +38,8 @@ API_URL = "https://ja.wikipedia.org/w/api.php"
 WEEK_DAYS = 7
 MONTH_DAYS = 30
 KEEP_DAYS = 70          # 日別データを残す日数（月間の順位変動に、その前の30日間まで使う）
-LIST_SIZE = 300         # 各ランキングに入れる件数（画面ではジャンル絞り込み後に上位100件を出す）
-POOL_EXTRA = 80         # 成人向け除外で減る分の余裕
+LIST_SIZE = 1000        # 各ランキングに入れる件数（画面ではジャンル絞り込み後に上位100件を出す）
+POOL_EXTRA = 300        # 成人向け除外で減る分の余裕（月間は下位に成人向けが多く、余裕を多めに取る）
 RISING_RANK_FLOOR = 500 # 急上昇の対象にする最低の順位（昨日の閲覧数の500位以上）
 REQUEST_INTERVAL = 0.25 # 秒。Wikimediaの上限よりずっと少ない
 MAX_UNCLASSIFIED = 0.10 # カテゴリを取得できなかった記事がこれを超えたら更新を中止する
@@ -307,7 +307,7 @@ def run(root=ROOT, today=None):
             continue
         before = {it["t"]: i + 1 for i, it in enumerate(finalize(prev_lists[kind]))}
         for it in result[kind]:
-            it["o"] = before.get(it["t"])   # None = 1つ前の期間の上位300位圏外（NEW）
+            it["o"] = before.get(it["t"])   # None = 1つ前の期間の上位1000位圏外（NEW）
     result["meta"] = {
         "updated": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "latest": latest.isoformat(),
