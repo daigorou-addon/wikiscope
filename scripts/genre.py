@@ -8,12 +8,16 @@
     当事者（選手・力士・騎手・監督・コーチ、漫画家・アニメーター・ゲームクリエイター、俳優・歌手・芸人など）は3点、
     かかわりが薄い職業は低い点数にする。声優は芸能(3点)だが、アニメ・ゲームには1点だけ。VTuberは2点。
     スポーツの解説者・ファン・番組で関わっただけの人は、点数をつけない（ジャンルの手がかりにしない）。
-  - ジャンルごとに点数を合計し、3点以上で、かつ最も高いジャンルの半分以上のものだけを付ける。
-    本業のジャンルが他のかかわりより優先され、声優の1回だけの出演や企画でのVTuberでは確定しない。
+  - 分野は原則1つだけ付ける（人物の「p」は種類なので分野とは別）。
+    ただしスポーツと芸能の両方が本業級の職業カテゴリで裏付けられる人物は、両方付ける。
+    赤井英和（ボクサー＋俳優）や板東英二（野球選手＋タレント）のような形で、個別例外ではなく全員に同じ判定を当てる。
+    芸能活動の一環のスポーツ（芸能人女子フットサルなど）、麻雀・将棋・囲碁、解説・ファン、一度の出演は本業級に数えない。
+  - 政治家は人物だけ（政治・社会の分野はない）。歴史上の人物は歴史に付ける。
   - 作品・出来事・組織などのカテゴリ（アニメ作品、事件、球団など）は、人物の記事では見ない。
 
 【人物以外の記事】（作品・キャラクター・出来事・組織・場所・用語など）
-  カテゴリ名の「文末の名詞」で判定する（TOPIC_RULES）。
+  カテゴリ名の「文末の名詞」で判定し、分野は1つだけ付ける（TOPIC_RULES）。
+  ドラマ・映画作品は芸能、アニメ・漫画・ゲーム作品はアニメ・ゲーム。
   日本語版Wikipediaのカテゴリ名は「日本のアニメ作品」「日本の殺人事件」のように末尾がカテゴリの種類を表すため、
   文中の単語（「陸上自衛隊」の「陸上」、「オールスターゲーム」の「ゲーム」）には反応しない。
   1つのカテゴリは同じジャンルに1回だけ数え、合計3点以上で付ける。
@@ -26,16 +30,14 @@ import re
 THRESHOLD = 3          # ジャンルを付ける最低点
 RELATIVE = 0.5         # 人物は、最も高いジャンルのこの割合以上の点数がないと付けない
 
-# 「Aのジャンル」を「Bのジャンル」にまとめて表示するための対応表。
-# 例: {"i": "c"} と書くと、事件・事故(i)を政治・社会(c)に含めて表示できる。今は分けている。
-TAG_MERGE = {}
-ORDER = ("p", "s", "e", "a", "c", "i", "h", "g")
+ORDER = ("p", "s", "e", "a", "i", "h", "g")
+SCORE_CAP = 12         # カテゴリ数の偏りで本業が埋もれないよう、比べるときはこの点数で頭打ちにする
 
 # ---- 言い回しの部品 ----------------------------------------------------------
 SPORT = (r"(?:野球|サッカー|ラグビー|バスケットボール|バレーボール|ハンドボール|テニス|ゴルフ|卓球|"
          r"バドミントン|大相撲|相撲|柔道|剣道|空手|水泳|陸上競技|体操|スキー|スケート|"
          r"フィギュアスケート|マラソン|格闘技|プロレス|ボクシング|競馬|競輪|競艇|オートレース|"
-         r"モータースポーツ|自転車競技|アメリカンフットボール|アイスホッケー|フォーミュラ1|F1)")
+         r"モータースポーツ|自転車競技|アメリカンフットボール|アイスホッケー|フォーミュラ1|F1|フットサル|体操競技)")
 SPORT_PERSON = r"(?:選手|力士|騎手|競技者|レスラー|ボクサー|格闘家|柔道家)"
 SPORT_ORG = (r"(?:球団|チーム|クラブ|リーグ|大会|選手権|場所|競技場|スタジアム|球場|アリーナ|協会|イベント|"
              r"連盟|機構|用語|ルール|決まり手|の試合|の競技|の技)")
@@ -54,7 +56,7 @@ OTHER_JOB = (r"(?:監督|作家|小説家|画家|写真家|建築家|学者|研�
 OCCUPATIONS = [
     # スポーツ：当事者だけ（解説者・ファン・番組出演などは書かない＝手がかりにしない）
     (SPORT_PERSON + r"$", {"s": 3}),
-    (SPORT + r"(?:の)?(?:監督|コーチ|指導者|審判員?|親方|年寄)$", {"s": 3}),
+    (SPORT + r"(?:の)?(?:監督|コーチ|指導者|審判員?|親方|年寄|トレーナー)$", {"s": 3}),
     # 芸能
     (E_JOB + r"$", {"e": 3}),
     (r"声優$", {"e": 3, "a": 1}),                                 # 声優だけではアニメ・ゲームにしない
@@ -64,8 +66,7 @@ OCCUPATIONS = [
     (r"(?:漫画家|マンガ家|アニメーター|アニメ監督|アニメーション監督|ゲームクリエイター|"
      r"ゲームデザイナー|ライトノベル作家)$", {"a": 3}),
     (r"イラストレーター$", {"a": 2}),
-    # 政治・歴史・事件の当事者
-    (C_JOB + r"$", {"c": 3}),
+    # 歴史・事件の当事者（政治家は人物だけなので、ここには書かない）
     (H_JOB + r"$", {"h": 3}),
     (r"(?:事件|事故|災害)の(?:被害者|加害者|犠牲者|関係者)$", {"i": 3}),
 ]
@@ -83,13 +84,14 @@ TOPIC_RULES = [
     ("s", r"^" + SPORT + r"$", 3),
     ("s", SPORT + r".*" + SPORT_ORG + r"$", 3),
     ("s", r"(?:オリンピック|パラリンピック|ワールドカップ)$", 3),
-    # ---- 芸能・音楽・映像 ----
-    ("e", r"(?:映画|ドラマ|番組|ミュージカル|舞台作品|楽曲|曲|シングル|アルバム|音楽作品|"
-          r"音楽グループ|アイドルグループ|ボーカルグループ|バンド|お笑いコンビ|お笑いグループ|"
+    ("s", r"(?:スポーツチーム|Jリーグクラブ|球団)$", 3),
+    # ---- 芸能（ドラマ・映画作品、音楽） ----
+    ("e", r"(?:(?<!アニメ)映画|ドラマ|番組|ミュージカル|舞台作品|楽曲|曲|シングル|アルバム|音楽作品|"
+          r"音楽グループ|アイドルグループ|ボーカルグループ|バンド|お笑いコンビ|お笑いグループ|お笑いトリオ|お笑いユニット|"
           r"芸能事務所)$", 3),
     # ---- アニメ・ゲーム・漫画 ----
     ("a", r"(?:アニメ|テレビアニメ|アニメ映画|漫画|マンガ|ライトノベル|特撮|ゲーム)(?:作品|シリーズ|ソフト)$", 3),
-    ("a", r"(?:アニメ|テレビアニメ|漫画|マンガ|ライトノベル|特撮)$", 3),
+    ("a", r"(?:アニメ|テレビアニメ|アニメ映画|漫画|マンガ|ライトノベル|特撮)$", 3),
     ("a", r"(?:コンピュータ|ビデオ|アーケード|ソーシャル|スマートフォン向け|オンライン|家庭用|携帯型?|"
           r"クイズ|パズル|カード|トレーディングカード|ボード|テーブルトーク|アクション|"
           r"ロールプレイング|シミュレーション|シューティング|格闘|リズム|レーシング|ホラー|"
@@ -100,10 +102,7 @@ TOPIC_RULES = [
     ("a", r"キャラクター$", 2),
     # ---- 事件・事故・災害 ----
     ("i", r"(?:事件|事故|災害|地震|噴火|津波|台風|火災|テロ|犯罪|殺人|不祥事|疑惑|汚職|冤罪|"
-          r"誘拐|強盗)$", 3),
-    # ---- 政治・社会 ----
-    ("c", r"(?:政党|内閣|国会|選挙|政権|議会|政府|政治団体|政治|外交|行政|司法|法令|憲法|条約|"
-          r"戦争|紛争|軍事)$", 3),
+          r"誘拐|強盗|戦争|紛争|侵攻|侵害|裁判例|判例)$", 3),
     # ---- 歴史 ----
     ("h", r"(?:時代|幕府|王朝|帝国)$", 3),
     ("h", r"(?:の歴史|史|年表|年号|元号)$", 3),
@@ -130,13 +129,71 @@ TITLE_ADULT = re.compile(
     r"ペニス|陰茎|陰嚢|陰核|陰唇|膣|ヴァギナ|クリトリス|精液|オナニー|自慰|セックス|ポルノ|ヌード|"
     r"乱交|AV女優|AV男優|アダルトビデオ")
 
+# ---- 本業級の裏付け ------------------------------------------------------------
+# スポーツと芸能の両方を付けるときの条件。カテゴリの数ではなく、職業そのものの強さで見る。
+# スポーツ: 競技名の付いた選手・力士・騎手・ボクサー・監督・コーチ・トレーナーなど。
+#   「スポーツ選手」「○○の選手」のような競技名のないもの、格闘家だけ、は本業級に数えない。
+MAIN_SPORT = re.compile(
+    SPORT + r".*(?:選手|力士|騎手|監督|コーチ|指導者|審判員?|親方|年寄|トレーナー)$"
+    r"|(?:力士|騎手|ボクサー|レスラー)$"
+    r"|(?:プロ野球|NPB|Jリーグ|大相撲).*(?:選手|力士)$"
+    r"|元(?:" + SPORT + r")?(?:選手|力士|騎手|ボクサー|レスラー)の(?:タレント|俳優|男優|女優|芸人)$"
+    r"|.+の選手$")
+# 競技名のはっきりしたスポーツ職業（麻雀・将棋・囲碁の人物の「○○の選手」と区別するため）
+SPORT_SPECIFIC = re.compile(
+    SPORT + r".*(?:選手|力士|騎手|監督|コーチ|指導者|審判員?|親方|年寄|トレーナー)$"
+    r"|(?:力士|騎手|ボクサー|レスラー)$")
+# 芸能: 表に出る職業（俳優・歌手・芸人・声優・タレント・アイドルなど）
+MAIN_ENT = re.compile(
+    r"(?:俳優|男優|女優|歌手|タレント|アイドル|芸人|コメディアン|落語家|漫才師|声優|"
+    r"アナウンサー|モデル|ミュージシャン|ダンサー|ラッパー)$")
+# アニメ・ゲームの作り手
+CREATOR = re.compile(
+    r"(?:漫画家|マンガ家|アニメーター|アニメ監督|アニメーション監督|ゲームクリエイター|"
+    r"ゲームデザイナー|ライトノベル作家)$")
+# スポーツの手がかりにしないカテゴリ
+NOT_SPORT = re.compile(r"麻雀|将棋|囲碁|Mリーグ|Mリーガー|雀士|棋士|eスポーツ|芸能人.*選手|解説者|ファン$")
+
 _OCC = [(re.compile(rx), pts) for rx, pts in OCCUPATIONS]
 _TOPIC = [(tag, re.compile(rx), w) for tag, rx, w in TOPIC_RULES]
 _ADULT = [(re.compile(rx), w) for rx, w in ADULT_RULES]
 
 
-def _shown(tag):
-    return TAG_MERGE.get(tag, tag)
+def _capped(scores):
+    return {t: min(v, SCORE_CAP) for t, v in scores.items()}
+
+
+def _choose_person(scores, categories):
+    """人物の分野を選ぶ。原則1つ。スポーツと芸能の両方が本業級なら両方。"""
+    cand = {t: v for t, v in scores.items() if v >= THRESHOLD}
+    if not cand:
+        return []
+    cap = _capped(cand)
+    main_s = [c for c in categories if MAIN_SPORT.search(c) and not NOT_SPORT.search(c)]
+    main_e = [c for c in categories if MAIN_ENT.search(c)]
+    if ("s" in cand and "e" in cand and len(main_s) >= 2 and len(main_e) >= 2
+            and min(cap["s"], cap["e"]) >= max(cap["s"], cap["e"]) * RELATIVE):
+        return ["s", "e"]
+    # 作り手が本業で、表に出る芸能の職業がない人はアニメ・ゲーム
+    # （脚本家・作詞家などのカテゴリ数で芸能に寄ってしまうのを防ぐ）
+    creators = [c for c in categories if CREATOR.search(c)]
+    if "a" in cand and len(creators) >= 2 and not main_e:
+        return ["a"]
+    prio = {"s": 0, "a": 1, "e": 2, "h": 3, "i": 4}
+    best = sorted(cand, key=lambda t: (-cap[t], -cand[t], prio.get(t, 9)))[0]
+    return [best]
+
+
+def _choose_topic(scores):
+    """人物以外の分野を1つ選ぶ。同点なら i > a > s > e > h > g の順
+    （漫画原作のドラマ化で芸能と並んだらアニメ・ゲーム、事件と歴史が並んだら事件）。"""
+    cand = {t: v for t, v in scores.items() if v >= THRESHOLD}
+    if not cand:
+        return []
+    cap = _capped(cand)
+    prio = {"i": 0, "a": 1, "s": 2, "e": 3, "h": 4, "g": 5}
+    best = sorted(cand, key=lambda t: (-cap[t], prio.get(t, 9), -cand[t]))[0]
+    return [best]
 
 
 def classify(title, categories):
@@ -170,22 +227,26 @@ def classify(title, categories):
     scores, hits = {}, {}
     if is_person:
         # 人物：職業のカテゴリだけを見て、本業のジャンルを決める
+        # 麻雀・将棋・囲碁の人物は、チーム名だけの「○○の選手」をスポーツの手がかりにしない
+        mind_sport = any(re.search(r"麻雀|将棋|囲碁|Mリーガー|雀士|棋士", c) for c in categories)
         for cat in categories:
             per = {}
             for rx, pts in _OCC:
                 if rx.search(cat):
                     for tag, w in pts.items():
                         per[tag] = max(per.get(tag, 0), w)
+            if "s" in per and (NOT_SPORT.search(cat)
+                               or (mind_sport and not SPORT_SPECIFIC.search(cat))):
+                del per["s"]
             for tag, w in per.items():
                 scores[tag] = scores.get(tag, 0) + w
                 hits.setdefault(tag, []).append(cat)
-        top = max(scores.values() or [0])
-        chosen = [t for t, s in scores.items() if s >= THRESHOLD and s >= top * RELATIVE]
+        chosen = _choose_person(scores, categories)
         scores["p"] = THRESHOLD
         hits["p"] = person_cats
         chosen.append("p")
     else:
-        # 人物以外：カテゴリ名の文末で判定する
+        # 人物以外：カテゴリ名の文末で判定し、分野は1つだけ付ける
         for cat in categories:
             per = {}
             for tag, rx, w in _TOPIC:
@@ -194,15 +255,14 @@ def classify(title, categories):
             for tag, w in per.items():
                 scores[tag] = scores.get(tag, 0) + w
                 hits.setdefault(tag, []).append(cat)
-        chosen = [t for t, s in scores.items() if s >= THRESHOLD]
+        chosen = _choose_topic(scores)
 
     tags, reasons = [], {}
     for tag in ORDER:
         if tag in chosen:
-            shown = _shown(tag)
-            if shown not in tags:
-                tags.append(shown)
-            reasons.setdefault(shown, []).extend(hits.get(tag, []))
+            if tag not in tags:
+                tags.append(tag)
+            reasons.setdefault(tag, []).extend(hits.get(tag, []))
     return {"mode": "person" if is_person else "topic", "tags": tags, "adult": False,
             "reasons": reasons, "scores": {t: scores[t] for t in ORDER if t in scores},
             "adult_reasons": []}
@@ -221,9 +281,9 @@ def explain(title, categories):
         if tag == "p":
             lines.append("  [p] 人物の手がかり: " + " / ".join(res["reasons"].get("p", [])))
             continue
-        ok = _shown(tag) in res["tags"]
+        ok = tag in res["tags"]
         lines.append("  [%s] %d点 %s  %s" % (tag, pts, "→付く" if ok else "→付かない",
-                                            " / ".join(res["reasons"].get(_shown(tag), []))
+                                            " / ".join(res["reasons"].get(tag, []))
                                             if ok else "(" + _why_not(res, tag) + ")"))
     lines.append("→ ジャンル: %s" % (", ".join(res["tags"]) or "(なし)"))
     return "\n".join(lines)
@@ -233,5 +293,4 @@ def _why_not(res, tag):
     pts = res["scores"].get(tag, 0)
     if pts < THRESHOLD:
         return "%d点で、%d点に届かない" % (pts, THRESHOLD)
-    top = max(v for k, v in res["scores"].items() if k != "p")
-    return "%d点だが、最も高いジャンル(%d点)の%d%%に届かない" % (pts, top, int(RELATIVE * 100))
+    return "分野は原則1つで、別の分野が本業と判定された"

@@ -88,6 +88,18 @@ ARTICLES = [
     ("薬屋のひとりごと (アニメ)", 15960, ["日本のテレビアニメ作品", "2023年のテレビアニメ"]),
     ("国民クイズ", 15950, ["クイズゲーム", "日本のゲームソフト"]),
     ("成人向けサンプル記事", 16500, ["アダルトビデオ", "日本のAV女優"]),
+    # --- 第3弾：チップ8個への分け直し（政治・社会なし、分野は原則1つ、スポーツ＋芸能の両立） ---
+    ("赤井英和", 15940, ["日本の男子ボクサー", "日本のボクシングトレーナー", "日本の男優",
+                          "日本のタレント", "日本の舞台俳優", "存命人物", "1959年生"]),
+    ("板東英二", 15930, ["日本の野球選手", "中日ドラゴンズの選手", "日本のタレント",
+                          "日本の男優", "存命人物", "1940年生"]),
+    ("飯野めぐみ", 15920, ["日本の女優", "日本の女性タレント", "芸能人女子フットサル選手",
+                            "存命人物", "1980年生"]),
+    ("東城りお", 15910, ["BEAST Xの選手", "セガサミーフェニックスの選手",
+                          "日本プロ麻雀連盟のMリーガー", "日本のグラビアアイドル",
+                          "存命人物", "1990年生"]),
+    ("徳川家康", 15900, ["江戸幕府の征夷大将軍", "戦国大名", "日本の政治家",
+                          "1542年生", "1616年没"]),
 ]
 # 当日だけ急に伸びる記事（急上昇のテスト用）と、前日は圏外だった記事（「新」のテスト用）
 SPIKE = {"三笠宮崇仁親王": 6.0, "三浦春馬": 3.2, "関ヶ原の戦い": 2.1}
@@ -160,20 +172,30 @@ def check(result):
         assert "a" not in tags[name], (name, tags[name])
         assert "s" not in tags[name], (name, tags[name])
         assert "e" in tags[name] and "p" in tags[name], (name, tags[name])
-    assert "a" in tags["声優兼VTuberの人"], "声優とVTuberの両方がそろえば、アニメ・ゲームに入る"
+    assert tags["声優兼VTuberの人"] == ["p", "e"], tags["声優兼VTuberの人"]
     assert tags["スポーツ解説者だけの人"] == ["p"], tags["スポーツ解説者だけの人"]
     for name in ("薬屋のひとりごと", "薬屋のひとりごと_(アニメ)", "国民クイズ"):   # 記事名の空白は _ で届く
         assert tags[name] == ["a"], (name, tags[name])
     assert day[0] == "三笠宮崇仁親王", day[:3]  # 当日に6倍になる設定
     assert tags["大谷翔平"] == ["p", "s"], tags["大谷翔平"]
     assert "e" in tags["宇多田ヒカル"] and "a" in tags["ポケットモンスター"]
-    assert "c" in tags["高市早苗"] and "i" not in tags["高市早苗"]
-    # 事件・事故・歴史・地理・地名は、政治・社会とは別のジャンル
+    # 政治・社会はない。政治家は人物だけ、歴史上の人物は歴史
+    assert tags["高市早苗"] == ["p"], tags["高市早苗"]
+    assert tags["徳川家康"] == ["p", "h"], tags["徳川家康"]
+    # スポーツと芸能の両方が本業級なら両方。芸能活動の一環のスポーツと麻雀はスポーツにしない
+    assert tags["赤井英和"] == ["p", "s", "e"], tags["赤井英和"]
+    assert tags["板東英二"] == ["p", "s", "e"], tags["板東英二"]
+    assert tags["飯野めぐみ"] == ["p", "e"], tags["飯野めぐみ"]
+    assert "s" not in tags["東城りお"], tags["東城りお"]
+    # 分野は原則1つ（人物の p とスポーツ＋芸能の両立を除く）
+    for name, g in tags.items():
+        fields = [t for t in g if t != "p"]
+        assert len(fields) <= 1 or fields == ["s", "e"], (name, g)
     assert tags["東日本大震災"] == ["i"], tags["東日本大震災"]
     assert tags["陸上自衛隊3等陸尉私的訓練死亡事件"] == ["i"], tags["陸上自衛隊3等陸尉私的訓練死亡事件"]
     assert "h" in tags["関ヶ原の戦い"] and "h" in tags["織田信長"] and "p" in tags["織田信長"]
     assert tags["東京都"] == ["g"] and tags["富士山"] == ["g"]
-    assert "c" in tags["ロシアのウクライナ侵攻"] and "h" not in tags["ロシアのウクライナ侵攻"]
+    assert tags["ロシアのウクライナ侵攻"] == ["i"], tags["ロシアのウクライナ侵攻"]
     rising = result["rising"]
     assert rising[0]["t"] in ("三笠宮崇仁親王", BRAND_NEW[0]), rising[:2]
     new = [i for i in rising if i["p"] is None]
