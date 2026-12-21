@@ -38,7 +38,7 @@ API_URL = "https://ja.wikipedia.org/w/api.php"
 WEEK_DAYS = 7
 MONTH_DAYS = 30
 KEEP_DAYS = 70          # 日別データを残す日数（月間の順位変動に、その前の30日間まで使う）
-LIST_SIZE = 1000        # 各ランキングに入れる件数（画面ではジャンル絞り込み後に上位100件を出す）
+LIST_SIZE = 1000        # 各ランキングに入れる件数（画面では100件ずつ、続きを表示で全件まで出す）
 POOL_EXTRA = 300        # 成人向け除外で減る分の余裕（月間は下位に成人向けが多く、余裕を多めに取る）
 RISING_RANK_FLOOR = 500 # 急上昇の対象にする最低の順位（昨日の閲覧数の500位以上）
 REQUEST_INTERVAL = 0.25 # 秒。Wikimediaの上限よりずっと少ない
@@ -305,9 +305,17 @@ def run(root=ROOT, today=None):
     for kind in periods:
         if not has_prev[kind]:
             continue
-        before = {it["t"]: i + 1 for i, it in enumerate(finalize(prev_lists[kind]))}
+        prev_final = finalize(prev_lists[kind])
+        before = {it["t"]: i + 1 for i, it in enumerate(prev_final)}
+        # ジャンル内の順位も持たせる（絞り込み中の▲▼はジャンル内の移動で出すため）
+        genre_before = {}
+        for it in prev_final:
+            for g in it["g"]:
+                genre_before.setdefault(g, {})[it["t"]] = len(genre_before.setdefault(g, {})) + 1
         for it in result[kind]:
             it["o"] = before.get(it["t"])   # None = 1つ前の期間の上位1000位圏外（NEW）
+            # go: ジャンルごとの1つ前の期間のジャンル内順位。None = そのジャンルでは圏外（NEWと一致する）
+            it["go"] = {g: genre_before.get(g, {}).get(it["t"]) for g in it["g"]}
     result["meta"] = {
         "updated": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "latest": latest.isoformat(),

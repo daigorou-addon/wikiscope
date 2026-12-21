@@ -207,7 +207,19 @@ def check(result):
     assert byt[BRAND_NEW[0]]["o"] is None, "前日圏外の記事はNEW(o=None)になるはず"
     assert isinstance(byt["大谷翔平"]["o"], int)
     assert all("o" in i for k in ("day", "week", "month") for i in result[k]), "o が付いていない"
-    assert all("o" not in i for i in result["rising"])
+    assert all("o" not in i and "go" not in i for i in result["rising"])
+    # ジャンル内の前期間順位（絞り込み中の▲▼用）。キーは付いたジャンルと一致し、NEWなら全部None
+    for k in ("day", "week", "month"):
+        for i in result[k]:
+            assert set(i["go"]) == set(i["g"]), (k, i["t"], i["go"], i["g"])
+            assert all(v is None or (isinstance(v, int) and v >= 1) for v in i["go"].values())
+            if i["o"] is None:
+                assert all(v is None for v in i["go"].values()), (k, i["t"])
+        for g in ("p", "s", "e", "a", "i", "h", "g"):
+            ranks = [i["go"][g] for i in result[k] if g in i["go"] and i["go"][g] is not None]
+            assert len(ranks) == len(set(ranks)), (k, g, "ジャンル内順位が重複している")
+    assert all(v is None for v in byt[BRAND_NEW[0]]["go"].values())  # NEWはジャンル内でも圏外（ジャンルなしなら空）
+    assert isinstance(byt["大谷翔平"]["go"]["s"], int)
     # 前日の順位は、前日の一覧（記事以外・成人向けを除いたもの）での位置になっている
     assert 1 <= byt["三浦春馬"]["o"] <= 60
     assert result["meta"]["latest"] == (TODAY - timedelta(days=1)).isoformat()
