@@ -326,8 +326,11 @@ def run(root=ROOT, today=None):
     # 判定の理由（どのカテゴリ名に当たったか）と、除外した記事の理由を残す。サイトでは使わない
     shown = {it["t"] for k in periods for it in result[k]} | {it["t"] for it in result["rising"]}
     debug = {
-        "genres": {t: {tag: cats[:3] for tag, cats in verdict[t]["reasons"].items()}
-                   for t in sorted(shown) if t in verdict and verdict[t]["reasons"]},
+        # mode: person=人物 / topic=人物以外、g: 付いたジャンルと根拠のカテゴリ、s: ジャンルごとの点数（付かなかったものも）
+        "genres": {t: {"m": verdict[t]["mode"],
+                       "g": {tag: cats[:3] for tag, cats in verdict[t]["reasons"].items()},
+                       "s": verdict[t]["scores"]}
+                   for t in sorted(shown) if t in verdict},
         "excluded": {t: verdict[t]["adult_reasons"][:3] for t in sorted(verdict) if verdict[t]["adult"]},
     }
     with open(os.path.join(root, "data", "genre_debug.json"), "w", encoding="utf-8") as f:
