@@ -9,7 +9,7 @@ data/latest.json を作る。GitHub Actions から毎日1回実行する。
 - 昨日・週間・月間には、1つ前の期間（前日／その前の7日間／その前の30日間）と比べた順位の変化を付ける
 - ジャンルは記事のカテゴリ名から scripts/genre.py のルールで判定する。保存するのはカテゴリ名
   （data/category_cache.json）だけで、判定結果は毎回つくり直す（ルールを直せばすぐ全記事に反映される）
-- 成人向けと判定された記事はランキングから除外する
+- 成人向けと判定された記事と、自殺・自傷の方法を扱う記事はランキングから除外する
 - 判定の理由は data/genre_debug.json に出す。1件ずつ調べるには `python scripts/update.py --explain 記事名`
 """
 import json
@@ -283,9 +283,9 @@ def run(root=ROOT, today=None):
         raise RuntimeError("カテゴリを取得できない記事が多すぎます(%d/%d)。更新を中止します"
                            % (len(failed), len(wanted)))
     verdict = {t: genre.classify(t, catc[t][1]) for t in wanted if t in catc}
-    for t in failed:                      # カテゴリが取れなかった記事も、記事名で成人向けなら除外を記録する
+    for t in failed:                      # カテゴリが取れなかった記事も、記事名で除外対象なら記録する
         v = genre.classify(t, [])
-        if v["adult"]:
+        if v["excluded"]:
             verdict[t] = v
 
     def finalize(lst):
@@ -294,7 +294,7 @@ def run(root=ROOT, today=None):
             v = verdict.get(it["t"])
             if v is None:         # カテゴリを確認できない記事は、成人向けでないと確認できるまで出さない
                 continue
-            if v["adult"]:        # 成人向け
+            if v["excluded"]:     # 成人向け／自殺・自傷の方法
                 continue
             it = dict(it)
             it["g"] = list(v["tags"])
@@ -339,7 +339,7 @@ def run(root=ROOT, today=None):
                        "g": {tag: cats[:3] for tag, cats in verdict[t]["reasons"].items()},
                        "s": verdict[t]["scores"]}
                    for t in sorted(shown) if t in verdict},
-        "excluded": {t: verdict[t]["adult_reasons"][:3] for t in sorted(verdict) if verdict[t]["adult"]},
+        "excluded": {t: verdict[t]["excluded_reasons"][:3] for t in sorted(verdict) if verdict[t]["excluded"]},
     }
     with open(os.path.join(root, "data", "genre_debug.json"), "w", encoding="utf-8") as f:
         json.dump(debug, f, ensure_ascii=False, indent=0, separators=(",", ":"))

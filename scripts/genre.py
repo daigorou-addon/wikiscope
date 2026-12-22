@@ -1,4 +1,4 @@
-"""WikiScope のジャンル判定と成人向け除外のルール。
+"""WikiScope のジャンル判定と除外（成人向け／自殺・自傷の方法）のルール。
 
 判定は「記事のカテゴリ名」だけを材料にして、点数で決める。記事を2種類に分けて考える。
 
@@ -129,6 +129,16 @@ TITLE_ADULT = re.compile(
     r"ペニス|陰茎|陰嚢|陰核|陰唇|膣|ヴァギナ|クリトリス|精液|オナニー|自慰|セックス|ポルノ|ヌード|"
     r"乱交|AV女優|AV男優|アダルトビデオ")
 
+# ---- 自殺・自傷の「方法」を扱う記事 -------------------------------------------
+# 方法そのものを扱う記事だけを除外する。「自殺」「自傷行為」一般の記事や、
+# 事件・人物・歴史の記事（○○自殺事件など）は残す。表示側（assets/app.js）にも
+# 同じ記事名の判定があり、既存データでもすぐ消える。両方をそろえて直すこと。
+TITLE_METHOD = re.compile(
+    r"(?:自殺|自傷|自死|自害)(?:行為)?の?(?:方法|手段|やり方|仕方|マニュアル|手引き|手順)"
+    r"|^(?:焼身|練炭|飛び降り|入水|服毒|ガス|首吊り|縊|絞|鉄道|集団|拡大)自殺$|による自殺$"  # 方法の形（日本の自殺など一般は残す）
+    r"|(?:リスト|アーム|レッグ)カット"
+    r"|^(?:縊死|首吊り|スーサイド・バッグ)$")
+
 # ---- 本業級の裏付け ------------------------------------------------------------
 # スポーツと芸能の両方を付けるときの条件。カテゴリの数ではなく、職業そのものの強さで見る。
 # スポーツ: 競技名の付いた選手・力士・騎手・ボクサー・監督・コーチ・トレーナーなど。
@@ -200,8 +210,14 @@ def classify(title, categories):
     """記事名とカテゴリ名の一覧から判定する。
 
     戻り値: {"mode": "person"|"topic", "tags": [表示するジャンル], "adult": 成人向けか,
-             "reasons": {ジャンル: [当てはまったカテゴリ名]}, "scores": {ジャンル: 点数},
-             "adult_reasons": [...]}"""
+             "excluded": ランキングから外すか, "reasons": {ジャンル: [当てはまったカテゴリ名]},
+             "scores": {ジャンル: 点数}, "adult_reasons": [...], "excluded_reasons": [...]}"""
+    # --- 自殺・自傷の方法 ---
+    m = TITLE_METHOD.search(title)
+    if m:
+        return {"mode": "excluded", "tags": [], "adult": False, "excluded": True,
+                "reasons": {}, "scores": {}, "adult_reasons": [],
+                "excluded_reasons": ["記事名:" + m.group(0)]}
     # --- 成人向け ---
     adult_score, adult_reasons = 0, []
     m = TITLE_ADULT.search(title)
@@ -214,8 +230,9 @@ def classify(title, categories):
             adult_score += best
             adult_reasons.append(cat)
     if adult_score >= THRESHOLD:
-        return {"mode": "adult", "tags": [], "adult": True, "reasons": {}, "scores": {},
-                "adult_reasons": adult_reasons}
+        return {"mode": "adult", "tags": [], "adult": True, "excluded": True,
+                "reasons": {}, "scores": {}, "adult_reasons": adult_reasons,
+                "excluded_reasons": adult_reasons}
 
     # --- 人物かどうか ---
     person_cats = []
@@ -264,16 +281,18 @@ def classify(title, categories):
                 tags.append(tag)
             reasons.setdefault(tag, []).extend(hits.get(tag, []))
     return {"mode": "person" if is_person else "topic", "tags": tags, "adult": False,
-            "reasons": reasons, "scores": {t: scores[t] for t in ORDER if t in scores},
-            "adult_reasons": []}
+            "excluded": False, "reasons": reasons,
+            "scores": {t: scores[t] for t in ORDER if t in scores},
+            "adult_reasons": [], "excluded_reasons": []}
 
 
 def explain(title, categories):
     """判定の理由を人が読める形で返す（--explain 用）。付かなかったジャンルの点数も出す。"""
     res = classify(title, categories)
     lines = ["記事: " + title, "カテゴリ(%d件): %s" % (len(categories), " / ".join(categories) or "(なし)")]
-    if res["adult"]:
-        lines.append("→ 成人向けとして除外 / 理由: " + " / ".join(res["adult_reasons"]))
+    if res["excluded"]:
+        kind = "成人向け" if res["adult"] else "自殺・自傷の方法"
+        lines.append("→ %sとして除外 / 理由: %s" % (kind, " / ".join(res["excluded_reasons"])))
         return "\n".join(lines)
     lines.append("種類: " + ("人物（職業のカテゴリだけで本業を決める）" if res["mode"] == "person"
                               else "人物以外（カテゴリ名の文末で判定）"))
