@@ -38,7 +38,10 @@ API_URL = "https://ja.wikipedia.org/w/api.php"
 WEEK_DAYS = 7
 MONTH_DAYS = 30
 KEEP_DAYS = 70          # 日別データを残す日数（月間の順位変動に、その前の30日間まで使う）
-LIST_SIZE = 1000        # 各ランキングに入れる件数（画面では100件ずつ、続きを表示で500件まで出す）
+# 各ランキングに入れる件数（画面では100件ずつ、続きを表示で500件まで出す）
+# 昨日は元データが上位1000記事までなので1000件、週間・月間は日別を合算した母集団から
+# 1500件まで持つ（事件・事故や歴史など件数の少ないジャンルの表示を底上げするため）
+LIST_SIZES = {"day": 1000, "week": 1500, "month": 1500, "rising": 1000}
 POOL_EXTRA = 300        # 成人向け除外で減る分の余裕（月間は下位に成人向けが多く、余裕を多めに取る）
 RISING_RANK_FLOOR = 500 # 急上昇の対象にする最低の順位（昨日の閲覧数の500位以上）
 REQUEST_INTERVAL = 0.25 # 秒。Wikimediaの上限よりずっと少ない
@@ -254,7 +257,6 @@ def run(root=ROOT, today=None):
     month_days = avail(window(latest, MONTH_DAYS, 0))
 
     # 3. 集計（今回と、1つ前の期間）
-    pool = LIST_SIZE + POOL_EXTRA
     periods = {"day": (1, 1), "week": (WEEK_DAYS, 7), "month": (MONTH_DAYS, 30)}
     cur, prev, has_prev = {}, {}, {}
     for kind, (n, _) in periods.items():
@@ -262,9 +264,11 @@ def run(root=ROOT, today=None):
         pd = avail(window(latest, n, 1))
         has_prev[kind] = len(pd) >= max(1, int(n * 0.8))   # 比べる側が十分そろっているときだけ
         prev[kind] = pd if has_prev[kind] else []
-    lists = {k: [{"t": t, "v": v} for t, v in sum_days(daily, cur[k])[:pool]] for k in periods}
-    lists["rising"] = build_rising(daily, latest)[:pool]
-    prev_lists = {k: [{"t": t, "v": v} for t, v in sum_days(daily, prev[k])[:pool]] if prev[k] else []
+    lists = {k: [{"t": t, "v": v} for t, v in sum_days(daily, cur[k])[:LIST_SIZES[k] + POOL_EXTRA]]
+             for k in periods}
+    lists["rising"] = build_rising(daily, latest)[:LIST_SIZES["rising"] + POOL_EXTRA]
+    prev_lists = {k: ([{"t": t, "v": v} for t, v in sum_days(daily, prev[k])[:LIST_SIZES[k] + POOL_EXTRA]]
+                      if prev[k] else [])
                   for k in periods}
 
     # 4. ジャンル判定。保存するのはカテゴリ名だけで、判定は毎回やり直す
@@ -288,7 +292,7 @@ def run(root=ROOT, today=None):
         if v["excluded"]:
             verdict[t] = v
 
-    def finalize(lst):
+    def finalize(lst, size):
         out = []
         for it in lst:
             v = verdict.get(it["t"])
@@ -299,13 +303,13 @@ def run(root=ROOT, today=None):
             it = dict(it)
             it["g"] = list(v["tags"])
             out.append(it)
-        return out[:LIST_SIZE]
+        return out[:size]
 
-    result = {k: finalize(v) for k, v in lists.items()}
+    result = {k: finalize(v, LIST_SIZES[k]) for k, v in lists.items()}
     for kind in periods:
         if not has_prev[kind]:
             continue
-        prev_final = finalize(prev_lists[kind])
+        prev_final = finalize(prev_lists[kind], LIST_SIZES[kind])
         before = {it["t"]: i + 1 for i, it in enumerate(prev_final)}
         # ジャンル内の順位も持たせる（絞り込み中の▲▼はジャンル内の移動で出すため）
         genre_before = {}
@@ -313,7 +317,7 @@ def run(root=ROOT, today=None):
             for g in it["g"]:
                 genre_before.setdefault(g, {})[it["t"]] = len(genre_before.setdefault(g, {})) + 1
         for it in result[kind]:
-            it["o"] = before.get(it["t"])   # None = 1つ前の期間の上位1000位圏外（NEW）
+            it["o"] = before.get(it["t"])   # None = 1つ前の期間の圏外（昨日は1000位、週間・月間は1500位。NEW）
             # go: ジャンルごとの1つ前の期間のジャンル内順位。None = そのジャンルでは圏外（NEWと一致する）
             it["go"] = {g: genre_before.get(g, {}).get(it["t"]) for g in it["g"]}
     result["meta"] = {

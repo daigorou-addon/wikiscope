@@ -124,9 +124,10 @@ def synth_day(d):
     # 前日だけ圏外だった記事は、最新の日にだけ入れる
     if d == TODAY - timedelta(days=1):
         rows.append((BRAND_NEW[0], BRAND_NEW[1]))
-    # 下位は機械的な記事名で埋める（上位1000件の形にする）
+    # 下位は機械的な記事名で埋める（上位1000件の形にする）。日ごとに名前を変え、
+    # 週間・月間の合算母集団が1500件を超える形にして上限まで入ることを確かめる
     for n in range(1, 1000 - len(rows) + 60):
-        rows.append(("テスト記事%d" % n, int(max(1200, 14000 - n * 14 + rnd.randint(-300, 300)))))
+        rows.append(("テスト記事%d_%d" % (n, d.toordinal()), int(max(1200, 14000 - n * 14 + rnd.randint(-300, 300)))))
     return rows
 
 
@@ -232,8 +233,11 @@ def check(result):
     # 前日の順位は、前日の一覧（記事以外・成人向けを除いたもの）での位置になっている
     assert 1 <= byt["三浦春馬"]["o"] <= 60
     assert result["meta"]["latest"] == (TODAY - timedelta(days=1)).isoformat()
-    # 上位1000件まで持つ（昨日は元データが上位1000記事のため、除外分だけ1000未満になる）
-    assert update.LIST_SIZE == 1000
+    # 昨日・急上昇は1000件まで、週間・月間は1500件まで持つ
+    # （昨日は元データが上位1000記事のため、除外分だけ1000未満になる）
+    assert update.LIST_SIZES == {"day": 1000, "week": 1500, "month": 1500, "rising": 1000}
+    assert len(result["day"]) <= 1000 and len(result["rising"]) <= 1000
+    assert len(result["week"]) == 1500 and len(result["month"]) == 1500
     assert len(result["day"]) > 300 and len(result["week"]) > 300 and len(result["month"]) > 300
 
 
