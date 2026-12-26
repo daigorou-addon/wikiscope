@@ -255,5 +255,27 @@ def main():
         len(result["day"]), len(result["week"]), len(result["month"]), len(result["rising"]), root))
 
 
+def test_retry_after():
+    import email.message
+    import urllib.error
+    from unittest.mock import patch
+
+    headers = email.message.Message()
+    headers["Retry-After"] = "7"
+    limited = urllib.error.HTTPError("https://example.invalid", 429, "limit", headers, None)
+    assert update.retry_after(limited) == 7
+    waits = []
+    with patch.object(update.urllib.request, "urlopen", side_effect=limited), \
+            patch.object(update.time, "sleep", waits.append):
+        try:
+            update.fetch_json("https://example.invalid")
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("must fail after retries")
+    assert waits == [7, 7], waits
+
+
 if __name__ == "__main__":
+    test_retry_after()
     main()

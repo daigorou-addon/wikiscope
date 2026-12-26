@@ -44,7 +44,7 @@ KEEP_DAYS = 70          # 日別データを残す日数（月間の順位変動
 LIST_SIZES = {"day": 1000, "week": 1500, "month": 1500, "rising": 1000}
 POOL_EXTRA = 300        # 成人向け除外で減る分の余裕（月間は下位に成人向けが多く、余裕を多めに取る）
 RISING_RANK_FLOOR = 500 # 急上昇の対象にする最低の順位（昨日の閲覧数の500位以上）
-REQUEST_INTERVAL = 0.25 # 秒。Wikimediaの上限よりずっと少ない
+REQUEST_INTERVAL = 0.35 # 秒。Wikimediaの上限（1分200回）を超えない間隔
 MAX_UNCLASSIFIED = 0.10 # カテゴリを取得できなかった記事がこれを超えたら更新を中止する
 CATEGORY_TTL_DAYS = 30  # この日数より古いカテゴリ情報は取り直す（カテゴリは後から変わるため）
 EPOCH = date(2020, 1, 1)
@@ -60,10 +60,17 @@ class NotFound(Exception):
     pass
 
 
+def retry_after(error):
+    """429の応答が指定する待ち時間（秒）。指定が読めなければ60秒、長くても300秒。"""
+    value = (error.headers.get("Retry-After") or "").strip() if error.headers else ""
+    return min(int(value), 300) if value.isdigit() else 60
+
+
 def fetch_json(url, retries=3):
     """URLからJSONを取得する。404はNotFound、一時的な失敗は少し待って再試行する。"""
     last = None
     for attempt in range(retries):
+        wait = 2 * (attempt + 1)
         req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT,
                                                    "Accept": "application/json"})
         try:
@@ -73,9 +80,12 @@ def fetch_json(url, retries=3):
             if e.code == 404:
                 raise NotFound(url)
             last = e
+            if e.code == 429:   # アクセス制限。指定された時間だけ待ってから再試行する
+                wait = retry_after(e)
         except Exception as e:  # 通信エラーなど
             last = e
-        time.sleep(2 * (attempt + 1))
+        if attempt < retries - 1:
+            time.sleep(wait)
     raise RuntimeError("取得に失敗しました: %s (%s)" % (url, last))
 
 
